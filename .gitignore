@@ -1,0 +1,14 @@
+target/
+bin/
+out/
+*.class
+report-*.txt
+
+# IDE files
+.idea/
+*.iml
+.classpath
+.project
+.settings/
+.metadata/
+.vscode/

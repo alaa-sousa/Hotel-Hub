@@ -1,0 +1,487 @@
+@startuml HotelHub
+' HotelHub - final class diagram (matches the code in src/main/java)
+' Render: https://www.plantuml.com/plantuml  or the PlantUML plugin of IntelliJ / VS Code
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+skinparam linetype ortho
+hide empty members
+left to right direction
+
+' ============================================================ model
+package model {
+  class Booking {
+    - id : String
+    - extraBed : boolean
+    - airportPickup : boolean
+    - lateCheckout : boolean
+    - specialRequests : String
+    - total : Money
+    - refund : Money
+    + pay(charge : Supplier<PaymentRecord>) : void
+    + checkIn(today : LocalDate) : void
+    + checkOut() : void
+    + cancel(refundAction : Supplier<Money>) : void
+    + markNoShow(today : LocalDate) : void
+    + restore(previous : BookingState, roomStatus : RoomStatus) : void
+    + assignId(id : String) : void
+    + applyPrice(total : Money) : void
+    + blocksRoom() : boolean
+    + countsAsRevenue() : boolean
+    + isPaid() : boolean
+    + getNights() : int
+    + getStatus() : BookingStatus
+  }
+  abstract class Room {
+    - number : int
+    - status : RoomStatus
+    + {abstract} charges(nights : int) : Money
+    + {abstract} typeName() : String
+    + isBookable() : boolean
+    + isReadyForCheckIn() : boolean
+    + markOccupied() : void
+    + markDirty() : void
+    + markCleaned() : void
+    + restoreStatus(previous : RoomStatus) : void
+  }
+  class SingleRoom
+  class DoubleRoom
+  class SuiteRoom
+  class Guest {
+    - id : String
+    - name : String
+    - phone : String
+    + getPhone() : Optional<String>
+    + getMembership() : MembershipLevel
+  }
+  class HousekeepingTask {
+    - id : String
+    - bookingId : String
+    - completed : boolean
+    + complete() : void
+  }
+  class Money <<value object>> {
+    - amount : BigDecimal
+    + {static} of(amount : BigDecimal) : Money
+    + add(other : Money) : Money
+    + subtract(other : Money) : Money
+    + times(factor : BigDecimal) : Money
+    + times(count : int) : Money
+    + isPositive() : boolean
+  }
+  class DateRange <<value object>> {
+    - checkIn : LocalDate
+    - checkOut : LocalDate
+    + nights() : int
+    + overlaps(other : DateRange) : boolean
+    + nightsBetween(from : LocalDate, to : LocalDate) : int
+  }
+  class Email <<value object>> {
+    - value : String
+    + {static} of(value : String) : Email
+  }
+  enum BookingStatus {
+    PENDING
+    CONFIRMED
+    CHECKED_IN
+    CHECKED_OUT
+    CANCELLED
+    NO_SHOW
+  }
+  enum RoomStatus {
+    AVAILABLE
+    OCCUPIED
+    DIRTY
+    MAINTENANCE
+  }
+  enum MembershipLevel {
+    REGULAR
+    SILVER
+    GOLD
+  }
+}
+
+Room <|-- SingleRoom
+Room <|-- DoubleRoom
+Room <|-- SuiteRoom
+Booking "0..*" --> "1" Guest : guest
+Booking "0..*" --> "1" Room : room
+Booking *-- "1" DateRange : dates
+Booking --> "1" BookingState : state
+Booking --> "0..1" PaymentRecord : payment
+Guest *-- "1" Email
+Guest --> MembershipLevel
+Room --> RoomStatus
+HousekeepingTask "0..*" --> "1" Room
+
+' ============================================================ state
+package state <<State>> {
+  interface BookingState <<State>> {
+    + status() : BookingStatus
+    + pay(b : Booking) : BookingState
+    + checkIn(b : Booking, today : LocalDate) : BookingState
+    + checkOut(b : Booking) : BookingState
+    + cancel(b : Booking) : BookingState
+    + markNoShow(b : Booking, today : LocalDate) : BookingState
+    + blocksRoom() : boolean
+    + countsAsRevenue() : boolean
+  }
+  class PendingState <<ConcreteState>>
+  class ConfirmedState <<ConcreteState>>
+  class CheckedInState <<ConcreteState>>
+  class CheckedOutState <<ConcreteState>>
+  class CancelledState <<ConcreteState>>
+  class NoShowState <<ConcreteState>>
+}
+BookingState <|.. PendingState
+BookingState <|.. ConfirmedState
+BookingState <|.. CheckedInState
+BookingState <|.. CheckedOutState
+BookingState <|.. CancelledState
+BookingState <|.. NoShowState
+BookingState ..> BookingStatus
+
+' ============================================================ factory
+package factory <<Factory Method>> {
+  interface RoomFactory <<Creator>> {
+    + create(number : int, status : RoomStatus) : Room
+  }
+  class SingleRoomFactory <<ConcreteCreator>>
+  class DoubleRoomFactory <<ConcreteCreator>>
+  class SuiteRoomFactory <<ConcreteCreator>>
+  class RoomFactoryRegistry {
+    - factories : Map<String, RoomFactory>
+    + register(type : String, f : RoomFactory) : void
+    + get(type : String) : RoomFactory
+  }
+  class RoomLoader {
+    + load(lines : List<String>) : List<Room>
+  }
+}
+RoomFactory <|.. SingleRoomFactory
+RoomFactory <|.. DoubleRoomFactory
+RoomFactory <|.. SuiteRoomFactory
+RoomFactoryRegistry o-- "0..*" RoomFactory
+RoomLoader --> "1" RoomFactoryRegistry
+SingleRoomFactory ..> SingleRoom : creates
+DoubleRoomFactory ..> DoubleRoom : creates
+SuiteRoomFactory ..> SuiteRoom : creates
+
+' ============================================================ builder
+package builder <<Builder>> {
+  class BookingBuilder <<Builder>> {
+    + guest(g : Guest) : BookingBuilder
+    + room(r : Room) : BookingBuilder
+    + dates(in : LocalDate, out : LocalDate) : BookingBuilder
+    + extraBed() : BookingBuilder
+    + airportPickup() : BookingBuilder
+    + lateCheckout() : BookingBuilder
+    + specialRequests(text : String) : BookingBuilder
+    + build() : Booking
+  }
+}
+BookingBuilder ..> Booking : builds
+BookingBuilder ..> PendingState
+
+' ============================================================ pricing
+package pricing {
+  interface PriceCalculator <<Decorator: Component>> {
+    + calculate(b : Booking) : Money
+  }
+  class RoomChargeCalculator <<ConcreteComponent>>
+  abstract class ExtraDecorator <<Decorator>> {
+    - wrapped : PriceCalculator
+    + calculate(b : Booking) : Money
+    # {abstract} extraCharge(b : Booking) : Money
+  }
+  class ExtraBedDecorator <<ConcreteDecorator>>
+  class AirportPickupDecorator <<ConcreteDecorator>>
+  class LateCheckoutDecorator <<ConcreteDecorator>>
+
+  interface PricingPolicy <<Strategy>> {
+    + name() : String
+    + adjust(subtotal : BigDecimal, b : Booking) : BigDecimal
+  }
+  class StandardPricingPolicy <<ConcreteStrategy>>
+  class RamadanOfferPolicy <<ConcreteStrategy>>
+  class PricingService <<Context>> {
+    - activePolicy : PricingPolicy
+    + setPolicy(p : PricingPolicy) : void
+    + getPolicy() : PricingPolicy
+    + priceFor(b : Booking) : Money
+  }
+}
+PriceCalculator <|.. RoomChargeCalculator
+PriceCalculator <|.. ExtraDecorator
+ExtraDecorator o-- "1" PriceCalculator : wraps
+ExtraDecorator <|-- ExtraBedDecorator
+ExtraDecorator <|-- AirportPickupDecorator
+ExtraDecorator <|-- LateCheckoutDecorator
+PricingPolicy <|.. StandardPricingPolicy
+PricingPolicy <|.. RamadanOfferPolicy
+PricingService o-- "1" PricingPolicy
+PricingService ..> PriceCalculator
+
+' ============================================================ refund
+package refund <<Strategy>> {
+  interface RefundPolicy <<Strategy>> {
+    + name() : String
+    + refundFor(paid : Money, daysBefore : long) : Money
+  }
+  class DaysBeforeCheckInRefundPolicy <<ConcreteStrategy>>
+  class FullRefundPolicy <<ConcreteStrategy>>
+  class RefundService <<Context>> {
+    - specialPolicies : Map<MembershipLevel, RefundPolicy>
+    - defaultPolicy : RefundPolicy
+    - clock : Clock
+    + policyFor(b : Booking) : RefundPolicy
+    + calculateRefund(b : Booking, paid : Money) : Money
+  }
+}
+RefundPolicy <|.. DaysBeforeCheckInRefundPolicy
+RefundPolicy <|.. FullRefundPolicy
+RefundService o-- "1..*" RefundPolicy
+
+' ============================================================ payment
+package payment <<Adapter>> {
+  interface PaymentGateway <<Target>> {
+    + name() : String
+    + charge(reference : String, amount : Money) : String
+    + refund(transactionId : String, amount : Money) : void
+  }
+  class PayFastAdapter <<Adapter>>
+  class GlobalPayAdapter <<Adapter>>
+  class PaymentGatewaySelector {
+    - gateways : Map<String, PaymentGateway>
+    - active : PaymentGateway
+    + switchTo(name : String) : void
+    + active() : PaymentGateway
+    + names() : List<String>
+  }
+  class PaymentRecord <<record>> {
+    + transactionId : String
+    + amount : Money
+  }
+}
+package com.thirdparty <<SDK - not modified>> {
+  class PayFastClient <<Adaptee>> {
+    + makeTxn(key : String, cents : long, currency : String) : int
+    + reverseTxn(key : String, cents : long) : int
+  }
+  class GlobalPayGateway <<Adaptee>> {
+    + charge(token : String, amount : BigDecimal, currency : String, ref : String) : String
+    + refund(token : String, txId : String, amount : BigDecimal) : void
+  }
+}
+PaymentGateway <|.. PayFastAdapter
+PaymentGateway <|.. GlobalPayAdapter
+PayFastAdapter --> "1" PayFastClient
+GlobalPayAdapter --> "1" GlobalPayGateway
+PaymentGatewaySelector o-- "1..*" PaymentGateway
+PaymentRecord --> "1" PaymentGateway : gateway
+
+' ============================================================ notification
+package notification <<Observer>> {
+  class EventPublisher <<Subject>> {
+    - allEvents : List<BookingObserver>
+    - byStatus : Map<BookingStatus, List<BookingObserver>>
+    + subscribe(o : BookingObserver) : void
+    + subscribe(s : BookingStatus, o : BookingObserver) : void
+    + unsubscribe(o : BookingObserver) : void
+    + publish(e : BookingEvent) : void
+  }
+  interface BookingObserver <<Observer>> {
+    + update(e : BookingEvent) : void
+  }
+  class EmailNotifier <<ConcreteObserver>>
+  class SmsNotifier <<ConcreteObserver>>
+  class HousekeepingNotifier <<ConcreteObserver>>
+  class AuditLogNotifier <<ConcreteObserver>>
+  class AuditLog {
+    - entries : List<String>
+    + record(message : String) : void
+    + getEntries() : List<String>
+  }
+  class BookingEvent <<record>> {
+    + bookingId : String
+    + guestEmail : String
+    + guestPhone : String
+    + oldStatus : BookingStatus
+    + newStatus : BookingStatus
+  }
+}
+EventPublisher o-- "0..*" BookingObserver
+BookingObserver <|.. EmailNotifier
+BookingObserver <|.. SmsNotifier
+BookingObserver <|.. HousekeepingNotifier
+BookingObserver <|.. AuditLogNotifier
+AuditLogNotifier --> "1" AuditLog
+EventPublisher ..> BookingEvent
+
+' ============================================================ repository
+package repository {
+  interface "Repository<T, ID>" as Repository {
+    + save(entity : T) : void
+    + findById(id : ID) : Optional<T>
+    + findAll() : List<T>
+    + deleteById(id : ID) : boolean
+    + count() : int
+  }
+  class "InMemoryRepository<T, ID>" as InMemoryRepository {
+    - storage : Map<ID, T>
+  }
+}
+Repository <|.. InMemoryRepository
+
+' ============================================================ service
+package service {
+  class BookingService {
+    - clock : Clock
+    + createBooking(b : Booking) : Booking
+    + pay(id : String) : void
+    + checkIn(id : String) : void
+    + checkOut(id : String) : HousekeepingTask
+    + cancel(id : String) : Money
+    + markNoShow(id : String) : void
+    + removeBooking(id : String) : void
+    + restore(id : String, s : BookingState, r : RoomStatus) : void
+    + getBooking(id : String) : Booking
+  }
+  class HousekeepingService {
+    + createTask(r : Room, bookingId : String) : HousekeepingTask
+    + removeTask(id : String) : void
+    + getOpenTasks() : List<HousekeepingTask>
+    + markRoomCleaned(number : int) : void
+  }
+  class GuestService {
+    + register(name, email, phone, level) : Guest
+  }
+  class RoomService {
+    + getRoom(number : int) : Room
+    + getAllRooms() : List<Room>
+  }
+  class ReportService {
+    + monthly(month : YearMonth) : MonthlyReport
+    + export(r : MonthlyReport, folder : Path) : Path
+  }
+  class MonthlyReport <<record>>
+}
+BookingService --> "1" Repository : bookings
+BookingService --> "1" PricingService
+BookingService --> "1" PaymentGatewaySelector
+BookingService --> "1" RefundService
+BookingService --> "1" HousekeepingService
+BookingService --> "1" EventPublisher
+HousekeepingService --> "1" Repository : tasks
+GuestService --> "1" Repository : guests
+RoomService --> "1" Repository : rooms
+ReportService --> "2" Repository
+ReportService ..> MonthlyReport
+
+' ============================================================ command
+package command <<Command>> {
+  interface Command <<Command>> {
+    + execute() : void
+    + undo() : void
+    + getDescription() : String
+  }
+  class CommandHistory <<Invoker>> {
+    - undoStack : Deque<Command>
+    - redoStack : Deque<Command>
+    + run(c : Command) : void
+    + undo() : void
+    + redo() : void
+  }
+  class CreateBookingCommand <<ConcreteCommand>>
+  class CheckInCommand <<ConcreteCommand>>
+  class CheckOutCommand <<ConcreteCommand>>
+  class CancelBookingCommand <<ConcreteCommand>>
+}
+Command <|.. CreateBookingCommand
+Command <|.. CheckInCommand
+Command <|.. CheckOutCommand
+Command <|.. CancelBookingCommand
+CommandHistory o-- "0..*" Command
+CommandHistory --> "1" AuditLog
+CreateBookingCommand --> "1" BookingService : receiver
+CheckInCommand --> "1" BookingService : receiver
+CheckOutCommand --> "1" BookingService : receiver
+CheckOutCommand --> "1" HousekeepingService
+CancelBookingCommand --> "1" BookingService : receiver
+
+' ============================================================ ui
+package ui {
+  class ConsoleMenu
+  class ReceptionistMenu
+  class HousekeepingMenu
+  class ManagerMenu
+  class MenuInput <<utility>>
+}
+ConsoleMenu --> ReceptionistMenu
+ConsoleMenu --> HousekeepingMenu
+ConsoleMenu --> ManagerMenu
+ReceptionistMenu --> CommandHistory
+ReceptionistMenu --> BookingService
+ReceptionistMenu ..> BookingBuilder
+HousekeepingMenu --> HousekeepingService
+ManagerMenu --> PricingService
+ManagerMenu --> PaymentGatewaySelector
+ManagerMenu --> ReportService
+
+' ============================================================ app
+package app {
+  class Main {
+    + {static} main(args : String[]) : void
+  }
+  class HotelContext <<composition root>>
+  class ManualClock {
+    + setDate(d : LocalDate) : void
+  }
+  class AppConfig
+  class AcceptanceScenarios {
+    + runAll() : List<ScenarioResult>
+    + runAndPrint() : void
+  }
+  class ScenarioResult <<record>>
+}
+Main ..> HotelContext : creates
+Main ..> AppConfig
+Main ..> ConsoleMenu
+HotelContext ..> ManualClock
+AcceptanceScenarios ..> HotelContext : fresh hotel per scenario
+AcceptanceScenarios ..> ScenarioResult
+
+' ============================================================ exception
+package exception {
+  class HotelException
+  class BookingNotFoundException
+  class HousekeepingTaskNotFoundException
+  class InvalidBookingException
+  class InvalidDateRangeException
+  class InvalidEmailException
+  class InvalidStateTransitionException
+  class NothingToRedoException
+  class NothingToUndoException
+  class PaymentDeclinedException
+  class RefundFailedException
+  class RoomNotAvailableException
+  class RoomNotFoundException
+  class RoomNotReadyException
+  class UndoNotAllowedException
+  class RefundAlreadyPaidException
+}
+HotelException <|-- BookingNotFoundException
+HotelException <|-- HousekeepingTaskNotFoundException
+HotelException <|-- InvalidBookingException
+HotelException <|-- InvalidDateRangeException
+HotelException <|-- InvalidEmailException
+HotelException <|-- InvalidStateTransitionException
+HotelException <|-- NothingToRedoException
+HotelException <|-- NothingToUndoException
+HotelException <|-- PaymentDeclinedException
+HotelException <|-- RefundFailedException
+HotelException <|-- RoomNotAvailableException
+HotelException <|-- RoomNotFoundException
+HotelException <|-- RoomNotReadyException
+HotelException <|-- UndoNotAllowedException
+UndoNotAllowedException <|-- RefundAlreadyPaidException
+@enduml
